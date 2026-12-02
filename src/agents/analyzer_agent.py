@@ -19,6 +19,8 @@ from .base_agent import BaseAgent
 
 logger = get_logger(__name__)
 
+MODEL_INPUT_SIZE = (224, 224)
+
 
 class AnalyzerContext(BaseModel):
     """Context passed to the Analyzer Agent."""
@@ -55,7 +57,7 @@ class AnalyzerOutput(BaseModel):
         ...,
         description=(
             "The fine-tuning strategy to use. Must be one of: "
-            "'head_only', 'full_finetuning', 'gradual_unfreezing', 'discriminative_lr', 'lora', 'adapter'."
+            "'head_only', 'full_finetuning', 'gradual_unfreezing', 'discriminative_lr', 'lora', 'adapter', 'bitfit'. 'adapter' only works on transformer-style backbones (vit, deit, swin, convnext)."
         ),
     )
     lora_rank: int = Field(
@@ -150,8 +152,9 @@ STRATEGY TRADEOFFS (use your own judgment — these are considerations, not rule
 - full_finetuning: All layers are trained. Maximum adaptation capacity but highest memory and overfitting risk.
 - gradual_unfreezing: Layers are unfrozen progressively during training. Balances stability with adaptation at the cost of a more complex training schedule.
 - discriminative_lr: Each layer group uses a different learning rate (lower for early layers, higher for later). Allows fine-grained control of how much each part of the backbone adapts.
-- lora: Adds trainable low-rank matrices to existing weight layers (~1-5% of total params). Parameter-efficient and memory-efficient. Works on any architecture that has linear layers (transformers have many; CNNs have fewer, so the benefit is architecture-dependent). Controlled by lora_rank: lower rank = less capacity, higher rank = more capacity.
-- adapter: Inserts a small bottleneck module (down-project -> nonlinearity -> up-project) after the backbone, while keeping the backbone fully frozen. Works on any architecture. Controlled by adapter_size (bottleneck dimension).
+- lora: Adds trainable low-rank matrices to every linear layer of the backbone (convolutions for pure CNNs); the backbone itself stays frozen and the head is trained. Typically ~1-5% of parameters train. Controlled by lora_rank: lower rank = less capacity, higher rank = more capacity.
+- adapter: Inserts a small parallel bottleneck module (down-project -> GELU -> up-project) next to every transformer MLP block, with the backbone frozen. Only applicable to transformer-style backbones (vit, deit, swin, convnext); it fails on pure CNNs. Controlled by adapter_size (bottleneck dimension).
+- bitfit: Trains only the bias terms of the backbone plus the head. Very cheap; a strong parameter-efficient baseline when data is scarce.
 
 DECISION CONTEXT:
 - Consider dataset size, domain shift from ImageNet, number of classes, class balance, and memory constraints together — no single factor determines the best strategy.
@@ -199,6 +202,19 @@ REMEMBER: Start your JSON output with "reasoning" as the first field!"""
             for i, result in enumerate(
                 context.previous_results[-5:], 1
             ):  # Last 5 results
+                if not result.training_result:
+                    cfg = result.attempted_config
+                    what = (
+                        f"{cfg.backbone.full_name} + {cfg.strategy.strategy_type.value}"
+                        if cfg is not None
+                        else "unknown configuration"
+                    )
+                    prev_results_text += f"""
+Experiment {i}: FAILED
+- Configuration: {what}
+- Error: {result.error_message}
+"""
+                    continue
                 if result.training_result:
                     tr = result.training_result
                     prev_results_text += f"""
@@ -208,7 +224,9 @@ Experiment {i}:
 - Learning Rate: {tr.config.strategy.learning_rate}
 - Batch Size: {tr.config.batch_size}
 - Epochs Trained: {tr.epochs_trained}
-- {tr.primary_metric_name.value}: {tr.primary_metric_value:.4f}
+- Validation {tr.primary_metric_name.value}: {tr.primary_metric_value:.4f}
+- Convergence: {result.convergence_assessment}
+- Recommended changes: {result.recommended_changes or "none"}
 - Analysis: {result.analysis}
 """
 
@@ -293,6 +311,11 @@ Provide your recommendation in the structured format."""
         # Collect previously tried backbone+strategy pairs for diversity enforcement
         tried_configs = []
         for r in (previous_results or []):
+            if r.training_result is None and r.attempted_config is not None:
+                cfg = r.attempted_config
+                tried_configs.append(
+                    f"{cfg.backbone.full_name} + {cfg.strategy.strategy_type.value} (FAILED: {r.error_message})"
+                )
             if r.training_result is not None:
                 tr = r.training_result
                 combo = (
@@ -362,7 +385,9 @@ Provide your recommendation in the structured format."""
             family=output.backbone_family,
             variant=output.backbone_variant,
             pretrained=True,
-            input_size=dataset_info.image_size,
+            # Resolution is a property of the pretrained model, not of the raw
+            # images: small images are upsampled to what the backbone was trained on.
+            input_size=MODEL_INPUT_SIZE,
         )
 
         # Get strategy (pass LoRA / Adapter params so they reach FinetuningStrategy)
@@ -372,7 +397,6 @@ Provide your recommendation in the structured format."""
             learning_rate=output.learning_rate,
             lora_rank=output.lora_rank,
             lora_alpha=float(output.lora_rank * 2),  # standard heuristic: alpha = 2 * rank
-            lora_dropout=output.dropout,
             adapter_size=output.adapter_size,
         )
 

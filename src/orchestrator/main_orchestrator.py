@@ -1,3 +1,4 @@
+import dataclasses
 import asyncio
 import time
 from datetime import datetime
@@ -169,11 +170,12 @@ class Orchestrator:
             self._budget_manager = BudgetManager(
                 total_budget=self._state.total_budget,
             )
-            self._budget_manager.restore(
-                self._budget_manager.get_state()._replace(
-                    remaining_budget=self._state.remaining_budget
-                )
+            # BudgetState is a dataclass (the old code called NamedTuple._replace on it).
+            restored = dataclasses.replace(
+                self._budget_manager.get_state(),
+                remaining_budget=self._state.remaining_budget,
             )
+            self._budget_manager.restore(restored)
             console.print(
                 f"[green]Resumed experiment {experiment_id} from iteration "
                 f"{self._state.current_iteration}[/green]"
@@ -285,13 +287,13 @@ class Orchestrator:
                             self._state.best_result = result
                             self._state.best_config = recommendation.training_config
                             self._state.best_metric_value = metric_value
+                        # Patience resets only on a meaningful gain. A new best that beats
+                        # the old one by less than the threshold still counts as a stall.
+                        first_success = result.improvement is None and result.is_best_so_far
+                        if first_success or (result.improvement or 0) >= improvement_threshold:
                             no_improvement_count = 0
                         else:
-                            improvement = result.improvement or 0
-                            if improvement < improvement_threshold:
-                                no_improvement_count += 1
-                            else:
-                                no_improvement_count = 0
+                            no_improvement_count += 1
 
                         logger.info(
                             f"[Iteration {iteration}] metric={metric_value:.4f}, "
@@ -306,6 +308,7 @@ class Orchestrator:
                         console.print(
                             f"[red]  → Training failed: {result.error_message}[/red]"
                         )
+                        no_improvement_count += 1
 
                     # Per-iteration timing and cost
                     iteration_elapsed = time.time() - iteration_start
@@ -428,8 +431,12 @@ class Orchestrator:
                     # Continue to next iteration if budget remains
                     self._budget_manager.consume()
 
-        # Finalize
-        self._state.status = "completed"
+        # Finalize: "completed" only if at least one trial succeeded.
+        any_success = any(
+            r.result.success and r.result.training_result is not None
+            for r in self._state.experiment_history
+        )
+        self._state.status = "completed" if any_success else "failed"
         self.checkpoint_manager.save(self._state)
 
         # Display final results

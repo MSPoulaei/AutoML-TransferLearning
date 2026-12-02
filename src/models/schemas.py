@@ -39,6 +39,7 @@ class FinetuningType(str, Enum):
     DISCRIMINATIVE_LR = "discriminative_lr"
     LORA = "lora"
     ADAPTER = "adapter"
+    BITFIT = "bitfit"
 
 
 class DatasetInfo(BaseModel):
@@ -167,11 +168,20 @@ class TrainingConfig(BaseModel):
     strategy: FinetuningStrategy
 
     # Training hyperparameters
-    epochs: int = Field(default=10, ge=1, le=20)
-    batch_size: int = Field(default=32, ge=1, le=512)
+    epochs: int = Field(default=10, ge=1, le=100)
+    batch_size: int = Field(default=32, ge=2, le=512)
     optimizer: str = Field(default="adamw")
-    scheduler: str = Field(default="cosine")
-    warmup_epochs: int = Field(default=5, ge=0)
+    scheduler: str = Field(default="cosine", description="cosine, constant or step")
+    warmup_epochs: int = Field(default=1, ge=0)
+
+    # Reproducibility and fidelity
+    seed: int = Field(default=0, ge=0, description="Seed for splits, init order and data order")
+    train_fraction: float = Field(
+        default=1.0,
+        gt=0,
+        le=1.0,
+        description="Stratified fraction of the training split to use (low-fidelity trials)",
+    )
 
     # Regularization
     dropout: float = Field(default=0.2, ge=0, le=0.9)
@@ -247,6 +257,20 @@ class TrainingResult(BaseModel):
     model_path: Optional[str] = None
     model_size_mb: float = 0
 
+    # Selection vs. final evaluation. ``primary_metric_value`` is the best
+    # *validation* score (used for selection); ``test_metrics`` are computed
+    # once, after training, on the held-out test split with the best weights.
+    val_metrics: dict[str, float] = Field(default_factory=dict)
+    test_metrics: dict[str, float] = Field(default_factory=dict)
+
+    # Cost / footprint
+    seed: int = 0
+    trainable_params: int = 0
+    total_params: int = 0
+    forward_flops_per_sample: Optional[float] = None
+    peak_memory_mb: Optional[float] = None
+    num_train_samples: int = 0
+
 
 class AnalyzerRecommendation(BaseModel):
     """Recommendation from the Analyzer Agent."""
@@ -288,6 +312,9 @@ class ExecutorResult(BaseModel):
     success: bool
     training_result: Optional[TrainingResult] = None
     error_message: Optional[str] = None
+    attempted_config: Optional["TrainingConfig"] = Field(
+        default=None, description="Config that was run; kept for failed trials too"
+    )
 
     # Analysis
     analysis: str = Field(default="", description="Analysis of the training run")

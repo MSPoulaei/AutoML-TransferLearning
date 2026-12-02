@@ -137,14 +137,16 @@ Provide specific, actionable feedback that can guide the Analyzer Agent."""
         history_text = ""
         if result.train_loss_history and result.val_loss_history:
             history_text = "\n\nTraining History (last 10 epochs):\n"
-            for i, (tl, vl, m) in enumerate(
+            shown = list(
                 zip(
                     result.train_loss_history[-10:],
                     result.val_loss_history[-10:],
                     result.metric_history[-10:],
                 )
-            ):
-                history_text += f"Epoch {result.epochs_trained - 10 + i + 1}: train_loss={tl:.4f}, val_loss={vl:.4f}, metric={m:.4f}\n"
+            )
+            first_epoch = len(result.metric_history) - len(shown) + 1
+            for i, (tl, vl, m) in enumerate(shown):
+                history_text += f"Epoch {first_epoch + i}: train_loss={tl:.4f}, val_loss={vl:.4f}, val_metric={m:.4f}\n"
 
         prompt = f"""Analyze the following training results:
 
@@ -220,9 +222,9 @@ Analyze these results and provide:
             error_message = None
 
         except Exception as e:
-            logger.error(f"Training failed: {e}")
+            logger.exception(f"Training failed: {e}")
             success = False
-            error_message = str(e)
+            error_message = f"{type(e).__name__}: {e}"
             training_result = None
 
         # Analyze results if training succeeded
@@ -298,6 +300,7 @@ Analyze these results and provide:
             success=success,
             training_result=training_result,
             error_message=error_message,
+            attempted_config=recommendation.training_config,
             analysis=analysis,
             suggestions=suggestions,
             convergence_assessment=convergence_assessment,

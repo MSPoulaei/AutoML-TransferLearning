@@ -6,6 +6,9 @@ Updated: January 2026
 Source: https://openai.com/pricing
 """
 
+import json
+import logging
+import os
 from typing import Dict, Optional
 
 
@@ -78,29 +81,42 @@ OPENAI_PRICING: Dict[str, Dict[str, float]] = {
 }
 
 
-def get_model_pricing(model_name: str) -> Dict[str, float]:
+_warned_unpriced: set[str] = set()
+
+
+def _env_pricing() -> Dict[str, Dict[str, float]]:
+    """Prices from ``LLM_PRICING_JSON``, e.g. ``{"openai/gpt-oss-20b": {"input": 0.1, "output": 0.5}}``.
+
+    Use this for non-OpenAI models (Groq, OpenRouter, local) so their cost is
+    reported correctly; prices are USD per 1M tokens.
     """
-    Get pricing information for a specific model.
+    raw = os.environ.get("LLM_PRICING_JSON")
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return {k: {"input": float(v["input"]), "output": float(v["output"])} for k, v in data.items()}
+    except (ValueError, KeyError, TypeError):
+        return {}
 
-    Args:
-        model_name: Name of the OpenAI model
 
-    Returns:
-        Dictionary with 'input' and 'output' pricing per 1M tokens
+def get_model_pricing(model_name: str) -> Optional[Dict[str, float]]:
+    """Price per 1M tokens for ``model_name``, or ``None`` if unknown.
+
+    Unknown models are *not* priced as gpt-4o any more: that overstated the
+    cost of small open models by orders of magnitude.
     """
-    # Try exact match first
-    if model_name in OPENAI_PRICING:
-        return OPENAI_PRICING[model_name]
-
-    # Try to match base model name (remove version suffixes)
-    base_model = model_name.split("-")[0:2]  # e.g., "gpt-4o" from "gpt-4o-custom"
-    base_key = "-".join(base_model)
-
-    if base_key in OPENAI_PRICING:
+    table = {**OPENAI_PRICING, **_env_pricing()}
+    if model_name in table:
+        return table[model_name]
+    base_key = "-".join(model_name.split("-")[0:2])
+    if base_key in OPENAI_PRICING and base_key != model_name:
         return OPENAI_PRICING[base_key]
+    return None
 
-    # Default to gpt-4o pricing if unknown
-    return OPENAI_PRICING["gpt-4o"]
+
+def is_priced(model_name: str) -> bool:
+    return get_model_pricing(model_name) is not None
 
 
 def calculate_cost(model_name: str, input_tokens: int, output_tokens: int) -> float:
@@ -116,6 +132,14 @@ def calculate_cost(model_name: str, input_tokens: int, output_tokens: int) -> fl
         Cost in USD
     """
     pricing = get_model_pricing(model_name)
+    if pricing is None:
+        if model_name not in _warned_unpriced:
+            _warned_unpriced.add(model_name)
+            logging.getLogger(__name__).warning(
+                f"No price known for model '{model_name}'; reporting $0. "
+                "Set LLM_PRICING_JSON to price it. Token counts are still tracked."
+            )
+        return 0.0
 
     # Pricing is per 1M tokens, so divide by 1,000,000
     input_cost = (input_tokens / 1_000_000) * pricing["input"]

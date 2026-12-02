@@ -106,16 +106,6 @@ def get_dataset_preset(preset_name: str) -> dict:
             "class_balance": "balanced",
             "data_quality": "high",
         },
-        "imagenet": {
-            "num_classes": 1000,
-            "num_samples": 1281167,
-            "image_height": 224,
-            "image_width": 224,
-            "domain": "natural",
-            "domain_description": "Large-scale dataset with 1000 diverse object categories including animals, plants, objects, and scenes",
-            "class_balance": "balanced",
-            "data_quality": "high",
-        },
     }
 
     preset = presets.get(preset_name.lower())
@@ -210,7 +200,7 @@ def zip_experiment_results(
 - logs/: Training logs (if available)
 
 ## Best Result:
-{summary.get('best_metric_value', 'N/A') if summary else 'N/A'}
+{summary.get('best_metric', 'N/A') if summary else 'N/A'}
 
 ## Total Iterations:
 {summary.get('total_iterations', 'N/A') if summary else 'N/A'}
@@ -329,10 +319,12 @@ def run(
         logfire_token=settings.logfire_token or None,
     )
 
-    # Validate API keys
-    if not settings.api_keys_list:
+    # Validate API keys: each agent needs keys, either its own or the shared default.
+    missing = [a for a in ("analyzer", "executor") if not settings.get_agent_api_keys(a)]
+    if missing:
         console.print(
-            "[red]Error: No API keys found. Set OPENAI_API_KEYS in .env[/red]"
+            f"[red]Error: no API keys for {', '.join(missing)}. Set OPENAI_API_KEYS "
+            "(shared) or ANALYZER_API_KEYS / EXECUTOR_API_KEYS in .env[/red]"
         )
         raise typer.Exit(1)
 

@@ -20,6 +20,7 @@ dependencies = [
     "numpy>=1.24",
     "pillow>=10.0",
     "scikit-learn>=1.3",
+    "scipy>=1.10",
     # Persistence / config / CLI
     "sqlalchemy>=2.0",
     "aiosqlite>=0.19",

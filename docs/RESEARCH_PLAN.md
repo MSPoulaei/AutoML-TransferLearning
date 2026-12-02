@@ -5,7 +5,7 @@
 | Phase | State | Notes |
 | --- | --- | --- |
 | 0. Hygiene and correctness | **Done (2026-12-02)**, branch `phase0-correctness` | 77 tests pass on CPU. Open item: GPU sanity check on Kaggle (fixed loop should reach ≥95% on CIFAR-10 at 224px). |
-| 1. Replay benchmark and baselines | Next | First step: check the Quick-Tune meta-dataset's download, license and schema. |
+| 1. Replay benchmark and baselines | **In progress** | Replay env, protocol and 5 baselines done; first micro results below. Remaining: Quick-Tune/QTT, DEHB and TPE baselines; mini/extended runs; plots and CD diagrams. |
 | 2. GroundedTune core | Not started | |
 | 3. Service layer (FastAPI, Postgres queue, Langfuse) | Not started | |
 | 4. Real experiments | Not started | |
@@ -29,6 +29,45 @@
 - Orchestrator: resume, patience and final status fixed.
 - Packaging: `pyproject.toml` + `uv.lock` replace `setup.py`.
 - `.gitignore`: the `data/` rule had been hiding `src/data/`.
+
+**Phase 1 so far (2026-12-02):**
+
+- **Meta-dataset** ([quicktune_data.py](../src/benchmark/quicktune_data.py)):
+  - 86 Meta-Album datasets (micro 30, mini 30, extended 26) and 24 timm models.
+  - 129–327 sampled configurations per dataset, with curves of up to 50 epochs and per-epoch timings.
+  - Smoke-test runs (`test_mode`) are dropped.
+  - **License:** none is declared by the Quick-Tune repo or the data host, and Meta-Album licenses vary per dataset. So we download the files at runtime and never redistribute them.
+- **Budgets** come from Quick-Tune's own scripts: 1h / 4h / 16h for micro / mini / extended.
+- **Replay env** ([replay_env.py](../src/benchmark/replay_env.py)):
+  - Freeze-thaw cost accounting: continuing a config costs only the extra epochs.
+  - The anytime incumbent is tracked.
+  - Normalized regret uses the pool's best and worst values.
+- **Protocol** ([protocol.py](../src/benchmark/protocol.py)):
+  - Regret on a log time grid.
+  - Mean regret and mean rank per method.
+  - Final and anytime summaries.
+- **Baselines** ([baselines/](../src/benchmark/baselines/)):
+  - `random`, `hyperband` (eta=3, freeze-thaw).
+  - `rf_bo` (SMAC-style random-forest EI on the pool).
+  - `meta_prior`: a zero-shot forest trained on the other datasets.
+  - `meta_prior_hyperband`: the classical prior combined with multi-fidelity racing, without an LLM. GroundedTune must beat this to show what the LLM adds.
+- **Run it:** `python -m src.benchmark.run --split micro --seeds 5`
+
+**First results** (micro, 30 tasks × 5 seeds, 1h budget; lower is better):
+
+| method | final regret ± sem | final rank | anytime regret | anytime rank |
+| --- | --- | --- | --- | --- |
+| meta_prior | 0.057 ± 0.008 | 1.84 | 0.310 | 1.85 |
+| meta_prior_hyperband | 0.099 ± 0.012 | 2.30 | 0.401 | 2.47 |
+| hyperband | 0.138 ± 0.014 | 2.85 | 0.605 | 3.46 |
+| rf_bo | 0.345 ± 0.023 | 3.99 | 0.662 | 3.61 |
+| random | 0.344 ± 0.023 | 4.03 | 0.662 | 3.61 |
+
+What these results say:
+
+- **Meta-learning dominates.** A zero-shot prior learned from the other datasets is the baseline to beat, and adding Hyperband to it *hurts* at this budget.
+- **RF-BO cannot beat random here.** A 1h budget fits only about 10 full trainings, and its first 5 picks are the same random picks as random search, so the anytime curves match.
+- **Implication for GroundedTune.** Its LLM prior must add information that this learned prior lacks, for example from the dataset fingerprint or from evidence probes. Being a decent default is not enough.
 
 **Still to remove later:** the stale `docs/*.md` (except this file) and `src/training/simulated_trainer.py`. The replay benchmark in Phase 1 replaces the simulated trainer.
 

@@ -39,6 +39,14 @@ def _job(method_name: str, split: str, root: str, task_idx: int, seed: int, budg
     return result.to_dict()
 
 
+def _find_cache_root(base: Path, split: str) -> Path:
+    """The directory whose ``<split>/`` child holds .pt files: ``base`` itself or one below it."""
+    for cand in [base / split, *sorted(base.rglob(split))]:
+        if cand.is_dir() and any(cand.glob("*.pt")):
+            return cand.parent
+    raise typer.BadParameter(f"no {split}/*.pt Quick-Tune cache under {base}")
+
+
 @app.command()
 def main(
     split: str = typer.Option("micro", help="micro | mini | extended"),
@@ -49,7 +57,14 @@ def main(
     out: str = typer.Option("results/replay"),
     jobs: int = typer.Option(max(1, (os.cpu_count() or 2) - 1)),
     max_tasks: Optional[int] = typer.Option(None, help="Only the first N tasks (quick checks)"),
+    quicktune_cache: Optional[Path] = typer.Option(
+        None, help="Directory holding <split>/*.pt Quick-Tune predictors; searched recursively (e.g. /kaggle/input)"
+    ),
 ):
+    if quicktune_cache:
+        found = _find_cache_root(quicktune_cache, split)
+        os.environ["QUICKTUNE_CACHE"] = str(found)  # inherited by the worker processes
+        console.print(f"Quick-Tune cache: {found}")
     download(Path(root), (split,))
     tasks = load_tasks(split, root)
     n_tasks = min(len(tasks), max_tasks or len(tasks))

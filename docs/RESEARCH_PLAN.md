@@ -4,12 +4,45 @@
 
 | Phase | State | Notes |
 | --- | --- | --- |
-| 0. Hygiene and correctness | **Done (2026-12-02)**, branch `phase0-correctness` | 77 tests pass on CPU. Open item: GPU sanity check on Kaggle (fixed loop should reach ≥95% on CIFAR-10 at 224px). |
-| 1. Replay benchmark and baselines | **In progress** | Replay env, protocol and 5 baselines done; first micro results below. Remaining: Quick-Tune/QTT, DEHB and TPE baselines; mini/extended runs; plots and CD diagrams. |
-| 2. GroundedTune core | Not started | |
+| 0. Hygiene and correctness | **Done (2026-12-02)**, branch `phase0-correctness` | 77 tests pass on CPU. GPU sanity check on Kaggle T4 (CIFAR-10, 224px), below. LoRA rerun pending. |
+| 1. Replay benchmark and baselines | **In progress** | micro: 8 methods incl. Quick-Tune, TPE, BOHB done; mini: 7 non-QT methods done. Plots and CD diagrams done ([report.py](../src/benchmark/report.py)). Remaining: Quick-Tune on mini (cache queued on a Kaggle GPU), the Quick-Tune cost-aware ablation, extended. |
+| 2. GroundedTune core | **On hold: pilot done, direction pending (2026-12-03)** | GroundedTune's trust weighting is already published (CALIPER arXiv:2606.01730, LLINBO arXiv:2505.14756). No GroundedTune run exists. Pilot results and the decision are in *Pilot* below. |
 | 3. Service layer (FastAPI, Postgres queue, Langfuse) | Not started | |
 | 4. Real experiments | Not started | |
 | 5. Writing | Not started | |
+
+## Pilot: does an LLM add anything beyond experience? ([pilot.py](../src/benchmark/pilot.py))
+
+**Pilot results (2026-12-03, micro, 5 LLMs, 3 samples each).** Mean Spearman over 30 tasks for the L0 / L1 / L2 prompts:
+
+| Model | L0 | L1 | L2 |
+| --- | --- | --- | --- |
+| Gemini 3.5 Flash-Lite | 0.49 | 0.43 | 0.43 |
+| GPT-5.4 nano | 0.41 | 0.41 | 0.39 |
+| gpt-oss-120b | 0.37 | 0.39 | 0.39 |
+| qwen3.8-27b | 0.32 | 0.32 | 0.32 |
+| gpt-oss-20b (low effort, ~35% valid replies) | 0.26 | 0.32 | 0.33 |
+
+1. The best small LLM is worth about **3 datasets of experience** (Gemini 0.488 vs pop@3 0.483, p=0.82). It significantly beats 1 dataset (p=4e-4).
+2. **Domain descriptions and dataset names don't help.** L1 and L2 are no better than L0. The LLMs' backbone prior is task-agnostic, roughly "bigger and newer is better". Naming the dataset (the contamination test) has no measurable effect here.
+3. **LLM + 1 dataset (Borda blend) beats 1 dataset alone for all 3 models tested** (p ≤ 2e-4). LLM + 3 datasets beats 3 datasets alone only for Gemini (p=0.011). Nothing reaches the 29-dataset popularity ranking (0.583).
+4. **Limitation, and the next question:** the Quick-Tune zoo has only general-purpose ImageNet backbones, so domain knowledge has little room to matter. LLM domain knowledge should matter when the zoo contains **specialist backbones** (medical, remote sensing, CLIP vs DINOv2). That needs a new zoo with real runs (Tier 2).
+
+**Step 2 of the pilot: the specialist zoo (started 2026-12-03, [src/zoo/](../src/zoo/)).**
+- **Backbones:** 11 in total.
+  - General: ResNet-50, EfficientNet-B3, ConvNeXt-T, ViT-B IN-21k, DINOv2-S, DINOv2-B, CLIP, SigLIP.
+  - Specialists: BioCLIP, BiomedCLIP, RemoteCLIP.
+- **Datasets:** 10 in total.
+  - Remote sensing: EuroSAT, RESISC45.
+  - Medical: Pneumonia, Derma, Blood (MedMNIST).
+  - Biology: CUB, Flowers, Pets.
+  - General controls: DTD, CIFAR-100.
+- **Ground truth:** linear-probe and kNN accuracy on frozen features (≤50 training images per class, ≤2000 test images).
+- **LLM rankings** at L0/L1/L2 come from the same 5 small LLMs. A `domain_rule` ranker (the matching specialist first) is the reference for "knowing the domain".
+- **First signal:** on Pneumonia, BiomedCLIP reaches 0.925 linear-probe accuracy vs ResNet-50's 0.821.
+
+**Decision rule:** if the LLM beats this bar only when meta-data is scarce, the paper becomes "LLM priors for cold-start model selection". If it never does, it becomes a rigorous budget-matched and contamination-controlled evaluation of LLM agents.
+
 
 **What Phase 0 changed** (details in the git history of `phase0-correctness`):
 
@@ -29,6 +62,18 @@
 - Orchestrator: resume, patience and final status fixed.
 - Packaging: `pyproject.toml` + `uv.lock` replace `setup.py`.
 - `.gitignore`: the `data/` rule had been hiding `src/data/`.
+
+**Phase 0 GPU sanity check (Kaggle T4, 2026-12-02, [sanity_cifar10.py](../src/experiments/sanity_cifar10.py)).** It ran on both accounts, seed 0:
+
+| Trial | Test accuracy | Threshold | Time |
+| --- | --- | --- | --- |
+| ViT-S/16 full fine-tune, 3 epochs | 98.42% / 98.47% | 95% | ~29 min |
+| ResNet-50 gradual unfreezing, 4 epochs | 95.39% / 95.39% | 90% | ~7 min |
+| ViT-S/16 LoRA r=16 | rerun pending | 95% | |
+
+- The old loop's best on CIFAR-10 was 70.4%.
+- The ResNet runs were bit-identical across the two machines, so seeding works.
+- **Why LoRA needs a rerun:** it failed on import. Kaggle's torchao 0.10 makes peft raise, so the job script now uninstalls torchao.
 
 **Phase 1 so far (2026-12-02):**
 

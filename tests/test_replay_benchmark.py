@@ -98,7 +98,10 @@ def test_aggregate_ranks_and_rejects_unbalanced_runs():
 # ---------------------------------------------------------------- baselines
 
 
-@pytest.mark.parametrize("name", list(METHODS))
+FAST_METHODS = [m for m in METHODS if not m.startswith("quicktune")]  # quicktune has its own test (needs QTT)
+
+
+@pytest.mark.parametrize("name", FAST_METHODS)
 def test_every_method_respects_budget_and_is_deterministic(name):
     tasks = [_task(seed=s, name=f"synthetic/set0/T{s}") for s in range(4)]
     target, meta = tasks[0], tasks[1:]
@@ -121,6 +124,20 @@ def test_meta_prior_learns_the_shared_structure():
     assert all(env.hps(c)["model"] == "m_big" for c in top)
 
 
+def test_tpe_acquisition_prefers_what_the_good_configs_share():
+    """With m_big configs scored high and m_small low, TPE must propose an untried m_big config near lr=10^-3.5."""
+    from src.benchmark.baselines.tpe import PoolParzen, tpe_pick
+
+    task = _task(n_configs=60)
+    env = ReplayEnv(task, 1e9, max_epochs=10)
+    ids = env.config_ids
+    scored = {c.config_id: c.best for c in task.configs[:20]}
+    pool = PoolParzen([env.hps(c) for c in ids])
+    pick = tpe_pick(pool, scored, ids[20:], env.hps, gamma=0.25, rng=np.random.default_rng(0))
+    assert env.hps(pick)["model"] == "m_big"
+    assert abs(np.log10(env.hps(pick)["lr"]) + 3.5) < 1.0
+
+
 # ---------------------------------------------------------------- real data (optional)
 
 REAL = Path("data/quicktune_metadataset/micro/eval_top1.json")
@@ -137,3 +154,56 @@ def test_real_micro_split_loads_cleanly():
             assert all(0.0 <= v <= 1.0 for v in c.curve)
             assert all(x > 0 for x in c.epoch_cost)
             assert c.hps["model"]
+
+
+# ---------------------------------------------------------------- Quick-Tune (QTT)
+
+
+@pytest.mark.slow
+def test_quicktune_runs_through_qtt_and_caches_meta_training(tmp_path):
+    pytest.importorskip("qtt")
+    pytest.importorskip("gpytorch")
+    from src.benchmark.baselines.quicktune import QuickTune
+
+    tasks = [_task(n_configs=30, seed=s, name=f"synthetic/set0/T{s}") for s in range(4)]
+    target, meta = tasks[0], tasks[1:]
+    a = run_one(QuickTune(cache_dir=tmp_path), target, 150.0, seed=1, meta_tasks=meta)
+    assert list(tmp_path.rglob("*.pt")), "meta-trained predictors must be cached"
+    b = run_one(QuickTune(cache_dir=tmp_path), target, 150.0, seed=1, meta_tasks=meta)  # from cache
+    assert a.trajectory and a.trajectory[-1][0] <= 150.0 + 1e-9
+    assert a.n_epochs_observed > a.n_configs_touched, "QTT must continue some configs (multi-fidelity)"
+    assert a.trajectory == b.trajectory, "same seed + cached predictors must reproduce the run"
+
+
+# ---------------------------------------------------------------- report
+
+
+def test_friedman_nemenyi_matches_demsar_example():
+    """Demšar (2006): k=4 methods, N=14 datasets, alpha=0.05 -> CD = 2.569 * sqrt(4*5/(6*14)) = 1.25."""
+    from src.benchmark.report import friedman_nemenyi
+
+    rng = np.random.default_rng(0)
+    final = rng.random((4, 14)) + np.arange(4)[:, None] * 0.5  # method 0 best
+    st = friedman_nemenyi(final)
+    assert st["cd"] == pytest.approx(1.25, abs=0.01)
+    assert st["ranks"][0] < st["ranks"][3]
+    assert sum(st["ranks"]) == pytest.approx(4 * 5 / 2)
+
+
+def test_report_end_to_end(tmp_path):
+    import json
+
+    from src.benchmark.report import main
+
+    tasks = [_task(seed=s, name=f"synthetic/set0/T{s}") for s in range(3)]
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    with open(run_dir / "runs.jsonl", "w") as f:
+        for name in ("random", "hyperband", "tpe"):
+            for i, t in enumerate(tasks):
+                for seed in range(2):
+                    r = run_one(METHODS[name](), t, 60.0, seed, [x for x in tasks if x is not t])
+                    f.write(json.dumps(r.to_dict()) + "\n")
+    main([run_dir], out=tmp_path / "out", alpha=0.05)
+    for name in ("regret.png", "cd.png", "report.md", "stats.json"):
+        assert (tmp_path / "out" / name).stat().st_size > 0

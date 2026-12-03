@@ -40,6 +40,14 @@ class Hyperband(SearchMethod):
     def candidate_order(self, env: ReplayEnv, rng: np.random.Generator, meta_tasks: Sequence[ReplayTask]) -> list[str]:
         return list(rng.permutation(env.config_ids))
 
+    def new_configs(self, env: ReplayEnv, rng: np.random.Generator, n: int, queue: list[str], order: list[str]) -> list[str]:
+        """The ``n`` configs that start a bracket. Default: next in ``order``; subclasses may propose instead."""
+        if len(queue) < n:  # pool exhausted: start again (configs continue where they stopped)
+            queue.extend(order)
+        configs = queue[:n]
+        del queue[:n]
+        return configs
+
     def run(self, env: ReplayEnv, rng: np.random.Generator, meta_tasks: Sequence[ReplayTask]) -> None:
         order = self.candidate_order(env, rng, meta_tasks)
         queue = list(order)
@@ -48,9 +56,7 @@ class Hyperband(SearchMethod):
         while True:
             for s in range(s_max, -1, -1):
                 n = int(math.ceil((s_max + 1) / (s + 1) * eta**s))
-                if len(queue) < n:  # pool exhausted: start again (configs continue where they stopped)
-                    queue.extend(order)
-                configs, queue = queue[:n], queue[n:]
+                configs = self.new_configs(env, rng, n, queue, order)
                 for i in range(s + 1):
                     r = max(1, int(round(R * eta ** (i - s))))
                     for cid in configs:

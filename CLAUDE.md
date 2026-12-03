@@ -39,6 +39,7 @@ Master's thesis project, **GroundedTune**: an evidence-grounded hybrid LLM agent
 ## Git
 
 - Work on feature branches, never commit to `main` directly.
+- **Pushing:** the `origin` remote is HTTPS, which has no stored credentials here, so push over SSH: `git push git@github.com:MSPoulaei/AutoML-TransferLearning.git <branch>`.
 - Commit only when the user asks. Leave `proposal.pdf` out: it is the user's personal document.
 - `.gitignore` rules must be anchored (`/data/`, not `data/`). The unanchored rule hid `src/data/` for months.
 

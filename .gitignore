@@ -42,3 +42,6 @@ future.txt
 exp_*
 # Benchmark outputs
 /results/
+
+# Personal documents
+/proposal.pdf
